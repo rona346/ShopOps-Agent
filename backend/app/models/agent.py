@@ -28,6 +28,14 @@ class InventoryInsightsResponse(BaseModel):
         default_factory=list,
         description="Top prioritized operational recommendations for the shop owner today",
     )
+    is_ai_generated: bool = Field(
+        default=True,
+        description="True when synthesized by Gemini AI; False when produced by deterministic rule-based fallback",
+    )
+    fallback_reason: Optional[str] = Field(
+        default=None,
+        description="Reason deterministic fallback was used instead of Gemini AI",
+    )
 
 
 class AgentQueryRequest(BaseModel):
@@ -71,4 +79,12 @@ class AgentQueryResponse(BaseModel):
     suggested_followups: List[str] = Field(
         default_factory=list,
         description="2-3 relevant follow-up questions the store owner may want to ask next",
+    )
+    is_ai_generated: bool = Field(
+        default=True,
+        description="True when answered by Gemini AI; False when produced by deterministic rule-based fallback",
+    )
+    fallback_reason: Optional[str] = Field(
+        default=None,
+        description="Reason deterministic fallback was used instead of Gemini AI",
     )

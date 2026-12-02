@@ -68,6 +68,9 @@ export const AgentSection: React.FC<AgentSectionProps> = ({ onNotify }) => {
     'Which products should I order first today?',
   ];
 
+  const isInsightsFallback = insights !== null && insights.is_ai_generated === false;
+  const isQueryFallback = queryResult !== null && queryResult.is_ai_generated === false;
+
   return (
     <div className="section-container">
       <div className="section-header">
@@ -103,7 +106,11 @@ export const AgentSection: React.FC<AgentSectionProps> = ({ onNotify }) => {
           <div className="card agent-card">
             <div className="card-header">
               <h3>📋 Executive Store Briefing</h3>
-              <span className="badge badge-primary">Gemini 3.8 Flash</span>
+              {isInsightsFallback ? (
+                <span className="badge badge-warning">Rule-Based Fallback</span>
+              ) : (
+                <span className="badge badge-primary">Gemini 3.8 Flash</span>
+              )}
             </div>
 
             <div className="card-body">
@@ -127,6 +134,13 @@ export const AgentSection: React.FC<AgentSectionProps> = ({ onNotify }) => {
                 </div>
               ) : (
                 <div className="insights-content">
+                  {isInsightsFallback && (
+                    <div className="alert-box alert-warning" style={{ marginBottom: '1rem' }}>
+                      <strong>Rule-Based Fallback:</strong>{' '}
+                      {insights.fallback_reason ||
+                        'Gemini AI is temporarily unavailable. Showing deterministic rule-based insights from verified inventory data.'}
+                    </div>
+                  )}
                   {/* Summary */}
                   <div className="insight-block">
                     <h4 className="insight-heading">Operational Summary</h4>
@@ -185,7 +199,11 @@ export const AgentSection: React.FC<AgentSectionProps> = ({ onNotify }) => {
           <div className="card agent-card">
             <div className="card-header">
               <h3>💬 Ask ShopOps Assistant</h3>
-              <span className="badge badge-success">Interactive Q&amp;A</span>
+              {isQueryFallback ? (
+                <span className="badge badge-warning">Rule-Based Fallback</span>
+              ) : (
+                <span className="badge badge-success">Interactive Q&amp;A</span>
+              )}
             </div>
 
             <div className="card-body">
@@ -256,8 +274,17 @@ export const AgentSection: React.FC<AgentSectionProps> = ({ onNotify }) => {
                 </div>
               ) : queryResult ? (
                 <div className="query-response-card" style={{ marginTop: '1.5rem' }}>
+                  {isQueryFallback && (
+                    <div className="alert-box alert-warning" style={{ marginBottom: '0.75rem' }}>
+                      <strong>Rule-Based Fallback:</strong>{' '}
+                      {queryResult.fallback_reason ||
+                        'Gemini AI is temporarily unavailable. Answer is generated strictly from deterministic catalog rules.'}
+                    </div>
+                  )}
                   <div className="response-header">
-                    <span className="response-badge">Agent Answer</span>
+                    <span className="response-badge">
+                      {isQueryFallback ? 'Rule-Based Answer' : 'Agent Answer'}
+                    </span>
                   </div>
                   <div className="response-text">{queryResult.answer}</div>
 

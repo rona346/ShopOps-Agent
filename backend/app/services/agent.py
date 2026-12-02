@@ -17,6 +17,10 @@ from app.models.agent import (
     AgentQueryResponse,
     InventoryInsightsResponse,
 )
+from app.models.analysis import (
+    InventoryAnalysisSummary,
+    StockStatus,
+)
 from app.services.inventory_analysis import (
     InventoryAnalysisService,
     get_inventory_analysis_service,
@@ -135,17 +139,221 @@ class InventoryAgentService:
 
         raise GeminiServiceError(f"Gemini API {action_name} failed: {str(last_exception)}") from last_exception
 
+    def _build_deterministic_insights_fallback(
+        self,
+        analysis: InventoryAnalysisSummary,
+        reason: str,
+    ) -> InventoryInsightsResponse:
+        """
+        Construct a purely rule-based executive briefing from deterministic inventory analysis
+        when Gemini AI is unavailable. Never fabricates data or labels output as AI-generated.
+        """
+        out_of_stock = [i for i in analysis.items if i.status == StockStatus.OUT_OF_STOCK]
+        low_only = [i for i in analysis.items if i.status == StockStatus.LOW_STOCK]
+        overstock = [i for i in analysis.items if i.status == StockStatus.OVERSTOCK]
+        reorder_items = [i for i in analysis.items if i.recommended_reorder_quantity > 0]
+
+        summary = (
+            f"Rule-based inventory summary: {analysis.total_products} product(s) "
+            f"({analysis.total_inventory_units} total units on hand). "
+            f"{analysis.out_of_stock_count} out of stock, "
+            f"{len(low_only)} low stock, "
+            f"{analysis.normal_stock_count} normal, and "
+            f"{analysis.overstock_count} overstocked."
+        )
+
+        critical_alerts = [
+            f"{item.sku} ({item.name}): OUT OF STOCK (0 {item.unit}; reorder {item.recommended_reorder_quantity} {item.unit})."
+            for item in out_of_stock
+        ] + [
+            f"{item.sku} ({item.name}): LOW STOCK ({item.current_quantity}/{item.reorder_point} {item.unit}; reorder {item.recommended_reorder_quantity} {item.unit})."
+            for item in low_only
+        ]
+
+        if reorder_items:
+            reorder_advice = (
+                f"Deterministic rules recommend reordering {analysis.total_recommended_reorder_units} total unit(s) "
+                f"across {len(reorder_items)} SKU(s), with an estimated total reorder cost of "
+                f"${analysis.estimated_total_reorder_cost:.2f}."
+            )
+        else:
+            reorder_advice = "No replenishment is currently required; all products are above their reorder thresholds."
+
+        overstock_advice = None
+        if overstock:
+            overstock_skus = ", ".join(f"{i.sku} ({i.name}: {i.current_quantity} {i.unit})" for i in overstock[:5])
+            overstock_advice = (
+                f"{len(overstock)} SKU(s) exceed 3x reorder threshold: {overstock_skus}. "
+                f"Review stock levels to avoid tying up working capital."
+            )
+
+        action_items = [
+            f"Create approval request for {item.sku} ({item.name}) to reorder {item.recommended_reorder_quantity} {item.unit}."
+            for item in (out_of_stock + low_only)[:5]
+        ]
+        if not action_items:
+            action_items.append("Continue monitoring stock levels; no immediate reorder approvals needed.")
+
+        return InventoryInsightsResponse(
+            summary=summary,
+            critical_alerts=critical_alerts,
+            reorder_advice=reorder_advice,
+            overstock_advice=overstock_advice,
+            action_items=action_items,
+            is_ai_generated=False,
+            fallback_reason=reason,
+        )
+
+    def _build_deterministic_query_fallback(
+        self,
+        query: str,
+        analysis: InventoryAnalysisSummary,
+        reason: str,
+    ) -> AgentQueryResponse:
+        """
+        Answer supported inventory questions strictly from deterministic analysis data
+        when Gemini AI is unavailable. Explicitly states when a question cannot be answered
+        from available catalog data.
+        """
+        q_lower = query.strip().lower()
+
+        matched_items = [
+            item
+            for item in analysis.items
+            if item.sku.lower() in q_lower
+            or item.name.lower() in q_lower
+            or item.category.lower() in q_lower
+        ]
+
+        out_of_stock = [i for i in analysis.items if i.status == StockStatus.OUT_OF_STOCK]
+        low_or_oos = [i for i in analysis.items if i.status in (StockStatus.OUT_OF_STOCK, StockStatus.LOW_STOCK)]
+        overstock = [i for i in analysis.items if i.status == StockStatus.OVERSTOCK]
+
+        asks_out_of_stock = any(k in q_lower for k in ("out of stock", "stockout", "zero", "empty"))
+        asks_low_or_reorder = any(k in q_lower for k in ("low", "reorder", "replenish", "order first", "urgent", "critical", "shortage"))
+        asks_overstock = any(k in q_lower for k in ("overstock", "excess", "too much", "tying up cash"))
+        asks_cost_or_summary = any(k in q_lower for k in ("cost", "budget", "spend", "total", "summary", "how many", "inventory", "stock", "product", "sku"))
+
+        relevant_skus: list[str] = []
+        referenced_metrics: Dict[str, Any] = {}
+        answer_parts: list[str] = []
+
+        if matched_items:
+            for item in matched_items[:5]:
+                relevant_skus.append(item.sku)
+                cost_str = f", est. reorder cost ${item.estimated_reorder_cost:.2f}" if item.estimated_reorder_cost is not None else ""
+                answer_parts.append(
+                    f"{item.sku} ({item.name}): {item.current_quantity} {item.unit} on hand "
+                    f"(status: {item.status.value}, reorder point: {item.reorder_point}, "
+                    f"recommended reorder: {item.recommended_reorder_quantity}{cost_str})."
+                )
+            referenced_metrics["matched_products"] = len(matched_items)
+
+        if asks_out_of_stock:
+            if out_of_stock:
+                for item in out_of_stock:
+                    if item.sku not in relevant_skus:
+                        relevant_skus.append(item.sku)
+                sku_list = ", ".join(f"{i.sku} ({i.name})" for i in out_of_stock)
+                answer_parts.append(f"Out-of-stock items ({len(out_of_stock)}): {sku_list}.")
+            else:
+                answer_parts.append("No products are currently out of stock (0 units).")
+            referenced_metrics["out_of_stock_count"] = analysis.out_of_stock_count
+
+        if asks_low_or_reorder and not asks_out_of_stock:
+            if low_or_oos:
+                for item in low_or_oos:
+                    if item.sku not in relevant_skus:
+                        relevant_skus.append(item.sku)
+                prioritized = sorted(low_or_oos, key=lambda i: (0 if i.status == StockStatus.OUT_OF_STOCK else 1, i.current_quantity))
+                details = "; ".join(
+                    f"{i.sku} ({i.name}: {i.current_quantity} on hand, reorder {i.recommended_reorder_quantity} {i.unit})"
+                    for i in prioritized[:5]
+                )
+                answer_parts.append(
+                    f"{len(low_or_oos)} item(s) need reordering ({analysis.total_recommended_reorder_units} total units, "
+                    f"est. ${analysis.estimated_total_reorder_cost:.2f}): {details}."
+                )
+            else:
+                answer_parts.append("No items are currently at or below their reorder point.")
+            referenced_metrics["low_stock_count"] = analysis.low_stock_count
+            referenced_metrics["total_recommended_reorder_units"] = analysis.total_recommended_reorder_units
+            referenced_metrics["estimated_total_reorder_cost"] = analysis.estimated_total_reorder_cost
+
+        if asks_overstock:
+            if overstock:
+                for item in overstock:
+                    if item.sku not in relevant_skus:
+                        relevant_skus.append(item.sku)
+                sku_list = ", ".join(f"{i.sku} ({i.name}: {i.current_quantity} {i.unit})" for i in overstock)
+                answer_parts.append(f"Overstocked items ({len(overstock)}): {sku_list}.")
+            else:
+                answer_parts.append("No products are currently flagged as overstocked.")
+            referenced_metrics["overstock_count"] = analysis.overstock_count
+
+        if not answer_parts and asks_cost_or_summary:
+            answer_parts.append(
+                f"Deterministic catalog summary: {analysis.total_products} product(s), "
+                f"{analysis.total_inventory_units} total units, {analysis.out_of_stock_count} out of stock, "
+                f"{analysis.low_stock_count} at/below reorder point, "
+                f"total recommended reorder {analysis.total_recommended_reorder_units} units "
+                f"(est. ${analysis.estimated_total_reorder_cost:.2f})."
+            )
+            referenced_metrics = {
+                "total_products": analysis.total_products,
+                "total_inventory_units": analysis.total_inventory_units,
+                "out_of_stock_count": analysis.out_of_stock_count,
+                "low_stock_count": analysis.low_stock_count,
+                "estimated_total_reorder_cost": analysis.estimated_total_reorder_cost,
+            }
+
+        if not answer_parts:
+            answer_text = (
+                "This question cannot be answered from the available deterministic inventory catalog data. "
+                "Rule-based fallback can only report current product stock levels, stock statuses "
+                "(out-of-stock, low-stock, overstock), recommended reorder quantities, and estimated reorder costs."
+            )
+            referenced_metrics = {
+                "total_products": analysis.total_products,
+                "out_of_stock_count": analysis.out_of_stock_count,
+                "low_stock_count": analysis.low_stock_count,
+            }
+        else:
+            answer_text = " ".join(answer_parts)
+
+        return AgentQueryResponse(
+            answer=answer_text,
+            relevant_skus=relevant_skus,
+            referenced_metrics=referenced_metrics,
+            suggested_followups=[
+                "Which items are critically low or out of stock?",
+                "What is our total recommended reorder cost?",
+                "Do we have any overstocked items?",
+            ],
+            is_ai_generated=False,
+            fallback_reason=reason,
+        )
+
     def generate_inventory_insights(
-        self, category: Optional[str] = None
+        self, category: Optional[str] = None, allow_fallback: bool = False
     ) -> InventoryInsightsResponse:
         """
         Generate executive operational insights for the retail shop owner
         using deterministic inventory analysis data as ground truth.
         """
-        self._ensure_gemini_configured()
-
         # Step 1: Obtain deterministic ground-truth analysis
         analysis = self.analysis_service.analyze_inventory(category=category)
+
+        try:
+            self._ensure_gemini_configured()
+        except GeminiUnavailableError as exc:
+            if allow_fallback:
+                logger.warning("Gemini unconfigured; returning deterministic fallback insights.")
+                return self._build_deterministic_insights_fallback(
+                    analysis=analysis,
+                    reason="Gemini AI service is not configured; showing rule-based deterministic briefing.",
+                )
+            raise
 
         # Prepare context payload
         context_data = {
@@ -209,30 +417,46 @@ class InventoryAgentService:
                 ),
                 action_name="request",
             )
-        except GeminiServiceError:
-            raise
-        except Exception as e:
-            raise GeminiServiceError(f"Gemini API request failed: {str(e)}") from e
-
-        raw_text = getattr(response, "text", "") or "{}"
-        try:
+            raw_text = getattr(response, "text", "") or "{}"
             parsed = json.loads(raw_text)
             return InventoryInsightsResponse(**parsed)
-        except Exception as e:
-            raise GeminiServiceError(
-                f"Failed to parse structured insights from Gemini response: {str(e)}"
-            ) from e
+        except GeminiServiceError as exc:
+            if allow_fallback:
+                logger.warning("Gemini insights failed (%s); returning deterministic fallback.", exc)
+                return self._build_deterministic_insights_fallback(
+                    analysis=analysis,
+                    reason="Gemini AI is temporarily unavailable; showing rule-based deterministic briefing.",
+                )
+            raise
+        except Exception as exc:
+            if allow_fallback:
+                logger.warning("Gemini insights failed (%s); returning deterministic fallback.", exc)
+                return self._build_deterministic_insights_fallback(
+                    analysis=analysis,
+                    reason="Gemini AI is temporarily unavailable; showing rule-based deterministic briefing.",
+                )
+            raise GeminiServiceError(f"Failed to parse structured insights from Gemini response: {str(exc)}") from exc
 
     def answer_inventory_query(
-        self, query: str, category: Optional[str] = None
+        self, query: str, category: Optional[str] = None, allow_fallback: bool = False
     ) -> AgentQueryResponse:
         """
         Answer natural language questions about store inventory.
         Strictly constrained to the store's inventory records and deterministic metrics.
         """
-        self._ensure_gemini_configured()
-
         analysis = self.analysis_service.analyze_inventory(category=category)
+
+        try:
+            self._ensure_gemini_configured()
+        except GeminiUnavailableError as exc:
+            if allow_fallback:
+                logger.warning("Gemini unconfigured; returning deterministic fallback query answer.")
+                return self._build_deterministic_query_fallback(
+                    query=query,
+                    analysis=analysis,
+                    reason="Gemini AI service is not configured; showing rule-based deterministic lookup.",
+                )
+            raise
 
         context_data = {
             "summary_metrics": {
@@ -293,19 +517,27 @@ class InventoryAgentService:
                 ),
                 action_name="request",
             )
-        except GeminiServiceError:
-            raise
-        except Exception as e:
-            raise GeminiServiceError(f"Gemini API request failed: {str(e)}") from e
-
-        raw_text = getattr(response, "text", "") or "{}"
-        try:
+            raw_text = getattr(response, "text", "") or "{}"
             parsed = json.loads(raw_text)
             return AgentQueryResponse(**parsed)
-        except Exception as e:
-            raise GeminiServiceError(
-                f"Failed to parse Q&A response from Gemini: {str(e)}"
-            ) from e
+        except GeminiServiceError as exc:
+            if allow_fallback:
+                logger.warning("Gemini query failed (%s); returning deterministic fallback.", exc)
+                return self._build_deterministic_query_fallback(
+                    query=query,
+                    analysis=analysis,
+                    reason="Gemini AI is temporarily unavailable; showing rule-based deterministic lookup.",
+                )
+            raise
+        except Exception as exc:
+            if allow_fallback:
+                logger.warning("Gemini query failed (%s); returning deterministic fallback.", exc)
+                return self._build_deterministic_query_fallback(
+                    query=query,
+                    analysis=analysis,
+                    reason="Gemini AI is temporarily unavailable; showing rule-based deterministic lookup.",
+                )
+            raise GeminiServiceError(f"Failed to parse Q&A response from Gemini: {str(exc)}") from exc
 
 
 def get_inventory_agent_service(

@@ -26,6 +26,10 @@ router = APIRouter()
 )
 def get_insights(
     category: Optional[str] = Query(default=None, description="Filter insights by category"),
+    allow_fallback: bool = Query(
+        default=False,
+        description="If true, return deterministic rule-based insights when Gemini AI is unavailable",
+    ),
     agent_service: InventoryAgentService = Depends(get_inventory_agent_service),
 ):
     """
@@ -33,7 +37,9 @@ def get_insights(
     Explains out-of-stock items, replenishment priorities, and overstock risks,
     grounded strictly in deterministic inventory analysis.
     """
-    return agent_service.generate_inventory_insights(category=category)
+    return agent_service.generate_inventory_insights(
+        category=category, allow_fallback=allow_fallback
+    )
 
 
 @router.post(
@@ -43,6 +49,10 @@ def get_insights(
 )
 def query_agent(
     request: AgentQueryRequest,
+    allow_fallback: bool = Query(
+        default=False,
+        description="If true, return deterministic rule-based response when Gemini AI is unavailable",
+    ),
     agent_service: InventoryAgentService = Depends(get_inventory_agent_service),
 ):
     """
@@ -50,5 +60,7 @@ def query_agent(
     and product counts. Grounded exclusively in verified store catalog records.
     """
     return agent_service.answer_inventory_query(
-        query=request.query, category=request.category
+        query=request.query,
+        category=request.category,
+        allow_fallback=allow_fallback,
     )

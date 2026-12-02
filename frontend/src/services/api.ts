@@ -220,16 +220,24 @@ export async function getReorderRecommendations(
 // ==========================================
 // AI Agent Endpoints
 // ==========================================
-export async function getAgentInsights(category?: string): Promise<InventoryInsightsResponse> {
-  const query = category ? `?category=${encodeURIComponent(category)}` : '';
-  return request<InventoryInsightsResponse>(`/api/v1/agent/insights${query}`);
+export async function getAgentInsights(
+  category?: string,
+  allowFallback: boolean = true
+): Promise<InventoryInsightsResponse> {
+  const params = new URLSearchParams();
+  if (category) params.append('category', category);
+  if (allowFallback) params.append('allow_fallback', 'true');
+  const qs = params.toString();
+  return request<InventoryInsightsResponse>(`/api/v1/agent/insights${qs ? `?${qs}` : ''}`);
 }
 
 export async function queryAgent(
   query: string,
-  category?: string | null
+  category?: string | null,
+  allowFallback: boolean = true
 ): Promise<AgentQueryResponse> {
-  return request<AgentQueryResponse>('/api/v1/agent/query', {
+  const qs = allowFallback ? '?allow_fallback=true' : '';
+  return request<AgentQueryResponse>(`/api/v1/agent/query${qs}`, {
     method: 'POST',
     body: JSON.stringify({ query, category: category || null }),
   });

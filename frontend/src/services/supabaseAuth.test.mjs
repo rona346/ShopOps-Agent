@@ -526,3 +526,77 @@ test('request 401 reactive retry: aborts retry when token refresh fails', async 
     global.fetch = originalFetch;
   }
 });
+
+// ==========================================
+// AI Insights & Ask AI Deterministic Fallback Tests
+// ==========================================
+function buildInsightsEndpoint(category, allowFallback = true) {
+  const params = new URLSearchParams();
+  if (category) params.append('category', category);
+  if (allowFallback) params.append('allow_fallback', 'true');
+  const qs = params.toString();
+  return `/api/v1/agent/insights${qs ? `?${qs}` : ''}`;
+}
+
+function buildQueryEndpoint(allowFallback = true) {
+  const qs = allowFallback ? '?allow_fallback=true' : '';
+  return `/api/v1/agent/query${qs}`;
+}
+
+function getAgentDisplayState(response) {
+  const isFallback = response !== null && response.is_ai_generated === false;
+  return {
+    isFallback,
+    insightsBadge: isFallback ? 'Rule-Based Fallback' : 'Gemini 3.8 Flash',
+    queryBadge: isFallback ? 'Rule-Based Fallback' : 'Interactive Q&A',
+    answerBadge: isFallback ? 'Rule-Based Answer' : 'Agent Answer',
+    warningMessage: isFallback
+      ? (response.fallback_reason || 'Gemini AI is temporarily unavailable. Showing deterministic rule-based insights from verified inventory data.')
+      : null,
+  };
+}
+
+test('AI agent API helpers append allow_fallback=true by default', () => {
+  assert.equal(buildInsightsEndpoint(), '/api/v1/agent/insights?allow_fallback=true');
+  assert.equal(
+    buildInsightsEndpoint('Beverages', true),
+    '/api/v1/agent/insights?category=Beverages&allow_fallback=true'
+  );
+  assert.equal(buildInsightsEndpoint(undefined, false), '/api/v1/agent/insights');
+  assert.equal(buildQueryEndpoint(true), '/api/v1/agent/query?allow_fallback=true');
+  assert.equal(buildQueryEndpoint(false), '/api/v1/agent/query');
+});
+
+test('Agent display state shows Gemini 3.8 Flash badge for normal AI responses', () => {
+  const aiResponse = {
+    summary: 'All stock healthy.',
+    critical_alerts: [],
+    reorder_advice: 'No action required.',
+    action_items: [],
+    is_ai_generated: true,
+    fallback_reason: null,
+  };
+  const state = getAgentDisplayState(aiResponse);
+  assert.equal(state.isFallback, false);
+  assert.equal(state.insightsBadge, 'Gemini 3.8 Flash');
+  assert.equal(state.queryBadge, 'Interactive Q&A');
+  assert.equal(state.answerBadge, 'Agent Answer');
+  assert.equal(state.warningMessage, null);
+});
+
+test('Agent display state shows Rule-Based Fallback badge and warning when is_ai_generated is false', () => {
+  const fallbackResponse = {
+    summary: 'Rule-based inventory summary: 3 products.',
+    critical_alerts: ['COF-01: OUT OF STOCK'],
+    reorder_advice: 'Reorder 20 units.',
+    action_items: ['Create approval request for COF-01.'],
+    is_ai_generated: false,
+    fallback_reason: 'Gemini AI is temporarily unavailable; showing rule-based deterministic briefing.',
+  };
+  const state = getAgentDisplayState(fallbackResponse);
+  assert.equal(state.isFallback, true);
+  assert.equal(state.insightsBadge, 'Rule-Based Fallback');
+  assert.equal(state.queryBadge, 'Rule-Based Fallback');
+  assert.equal(state.answerBadge, 'Rule-Based Answer');
+  assert.match(state.warningMessage, /temporarily unavailable/i);
+});

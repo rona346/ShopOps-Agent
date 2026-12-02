@@ -37,6 +37,7 @@ class TestInventoryAgentAPI(unittest.TestCase):
             lambda: InventoryAgentService(
                 analysis_service=cls.analysis_service,
                 gemini_client_provider=lambda: cls.mock_client,
+                base_delay=0.0,
             )
         )
         cls.client = TestClient(app)
@@ -116,6 +117,52 @@ class TestInventoryAgentAPI(unittest.TestCase):
         res = self.client.get("/api/v1/agent/insights")
         self.assertEqual(res.status_code, 502)
         self.assertIn("quota exhausted", res.json()["detail"].lower())
+
+    @patch("app.core.gemini.is_gemini_configured", return_value=True)
+    def test_insights_allow_fallback_returns_200_rule_based(self, mock_is_configured):
+        from google.genai.errors import ServerError
+        self.mock_client.set_error(ServerError(503, {"error": {"message": "High demand"}}))
+
+        res = self.client.get("/api/v1/agent/insights?allow_fallback=true")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertFalse(data["is_ai_generated"])
+        self.assertIsNotNone(data["fallback_reason"])
+        self.assertIn("Rule-based", data["summary"])
+        self.assertTrue(any("TEA-MAT" in a for a in data["critical_alerts"]))
+
+    @patch("app.core.gemini.is_gemini_configured", return_value=True)
+    def test_query_allow_fallback_returns_200_rule_based(self, mock_is_configured):
+        from google.genai.errors import ServerError
+        self.mock_client.set_error(ServerError(503, {"error": {"message": "High demand"}}))
+
+        res = self.client.post(
+            "/api/v1/agent/query?allow_fallback=true",
+            json={"query": "Which items need reordering?"},
+        )
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertFalse(data["is_ai_generated"])
+        self.assertIn("TEA-MAT", data["relevant_skus"])
+
+    @patch("app.core.gemini.is_gemini_configured", return_value=True)
+    def test_normal_ai_responses_include_is_ai_generated_true(self, mock_is_configured):
+        self.mock_client.set_response(
+            json.dumps(
+                {
+                    "summary": "AI briefing.",
+                    "critical_alerts": [],
+                    "reorder_advice": "Order TEA-MAT.",
+                    "overstock_advice": None,
+                    "action_items": [],
+                }
+            )
+        )
+        res = self.client.get("/api/v1/agent/insights?allow_fallback=true")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertTrue(data["is_ai_generated"])
+        self.assertIsNone(data["fallback_reason"])
 
 
 if __name__ == "__main__":

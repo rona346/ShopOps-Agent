@@ -187,6 +187,72 @@ class TestInventoryAgentService(unittest.TestCase):
         # 1 initial + 2 retries = 3 calls
         self.assertEqual(self.mock_client.models.call_count, 3)
 
+    @patch("app.core.gemini.is_gemini_configured", return_value=True)
+    def test_insights_normal_ai_sets_is_ai_generated_true(self, mock_is_configured):
+        mock_insights = {
+            "summary": "AI summary.",
+            "critical_alerts": [],
+            "reorder_advice": "Reorder COF-01.",
+            "overstock_advice": None,
+            "action_items": [],
+        }
+        self.mock_client.set_response(json.dumps(mock_insights))
+
+        insights = self.agent_service.generate_inventory_insights(allow_fallback=True)
+        self.assertTrue(insights.is_ai_generated)
+        self.assertIsNone(insights.fallback_reason)
+
+    @patch("app.core.gemini.is_gemini_configured", return_value=True)
+    def test_insights_fallback_on_503_returns_deterministic_data(self, mock_is_configured):
+        from google.genai.errors import ServerError
+        self.mock_client.set_error(
+            ServerError(503, {"error": {"message": "High demand 503."}})
+        )
+
+        insights = self.agent_service.generate_inventory_insights(allow_fallback=True)
+        self.assertFalse(insights.is_ai_generated)
+        self.assertIsNotNone(insights.fallback_reason)
+        self.assertIn("Rule-based inventory summary", insights.summary)
+        self.assertTrue(any("COF-01" in alert for alert in insights.critical_alerts))
+        self.assertIn("NAP-01", insights.overstock_advice or "")
+
+    @patch("app.core.gemini.is_gemini_configured", return_value=False)
+    def test_insights_fallback_when_unconfigured(self, mock_is_configured):
+        insights = self.agent_service.generate_inventory_insights(allow_fallback=True)
+        self.assertFalse(insights.is_ai_generated)
+        self.assertIn("not configured", (insights.fallback_reason or "").lower())
+        self.assertIn("COF-01", insights.critical_alerts[0])
+
+    @patch("app.core.gemini.is_gemini_configured", return_value=True)
+    def test_ask_ai_fallback_supported_inventory_question(self, mock_is_configured):
+        from google.genai.errors import ServerError
+        self.mock_client.set_error(
+            ServerError(503, {"error": {"message": "High demand 503."}})
+        )
+
+        response = self.agent_service.answer_inventory_query(
+            "Which items are out of stock?", allow_fallback=True
+        )
+        self.assertFalse(response.is_ai_generated)
+        self.assertIsNotNone(response.fallback_reason)
+        self.assertIn("COF-01", response.relevant_skus)
+        self.assertIn("Coffee Beans", response.answer)
+        self.assertEqual(response.referenced_metrics.get("out_of_stock_count"), 1)
+
+    @patch("app.core.gemini.is_gemini_configured", return_value=True)
+    def test_ask_ai_fallback_unsupported_question_states_limitation(self, mock_is_configured):
+        from google.genai.errors import ServerError
+        self.mock_client.set_error(
+            ServerError(503, {"error": {"message": "High demand 503."}})
+        )
+
+        response = self.agent_service.answer_inventory_query(
+            "What were our store sales last Tuesday?", allow_fallback=True
+        )
+        self.assertFalse(response.is_ai_generated)
+        self.assertIn("cannot be answered", response.answer.lower())
+        self.assertEqual(response.relevant_skus, [])
+
 
 if __name__ == "__main__":
     unittest.main()

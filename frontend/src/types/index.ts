@@ -92,6 +92,8 @@ export interface InventoryInsightsResponse {
   reorder_advice: string;
   overstock_advice?: string | null;
   action_items: string[];
+  is_ai_generated?: boolean;
+  fallback_reason?: string | null;
 }
 
 export interface AgentQueryRequest {
@@ -104,6 +106,8 @@ export interface AgentQueryResponse {
   relevant_skus: string[];
   referenced_metrics: Record<string, any>;
   suggested_followups: string[];
+  is_ai_generated?: boolean;
+  fallback_reason?: string | null;
 }
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'executed';
