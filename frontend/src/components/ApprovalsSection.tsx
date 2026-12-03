@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { formatINR } from '../utils/currency';
 import {
   ApprovalRequest,
   ApprovalListResponse,
@@ -222,7 +223,7 @@ export const ApprovalsSection: React.FC<ApprovalsSectionProps> = ({
                       )}
                     </td>
                     <td>
-                      {req.estimated_cost != null ? `$${req.estimated_cost.toFixed(2)}` : '—'}
+                      {formatINR(req.estimated_cost)}
                     </td>
                     <td>
                       {req.status === 'pending' && (

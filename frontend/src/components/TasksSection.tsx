@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { formatINR } from '../utils/currency';
 import { ReorderTask, ReorderTaskListResponse } from '../types';
 import { listTasks } from '../services/api';
 
@@ -157,9 +158,7 @@ export const TasksSection: React.FC<TasksSectionProps> = ({ onNotify }) => {
                       </span>
                     </td>
                     <td>
-                      {task.estimated_cost != null
-                        ? `$${task.estimated_cost.toFixed(2)}`
-                        : '—'}
+                      {formatINR(task.estimated_cost)}
                     </td>
                     <td>
                       {task.status === 'created' && (

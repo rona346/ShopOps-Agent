@@ -44,6 +44,50 @@ class GeminiServiceError(AgentServiceError):
     pass
 
 
+def format_inr(amount: float) -> str:
+    """Format a numeric amount in Indian Rupees (₹) using Indian number grouping."""
+    negative = amount < 0
+    val = abs(amount)
+    whole, dec = f"{val:.2f}".split(".")
+    if len(whole) > 3:
+        last_three = whole[-3:]
+        rest = whole[:-3]
+        groups = []
+        while len(rest) > 2:
+            groups.append(rest[-2:])
+            rest = rest[:-2]
+        if rest:
+            groups.append(rest)
+        grouped = ",".join(reversed(groups)) + "," + last_three
+    else:
+        grouped = whole
+    sign = "-" if negative else ""
+    return f"{sign}₹{grouped}.{dec}"
+
+
+def _redact_secrets(message: str) -> str:
+    """Ensure configured API keys are never echoed in logs or error messages."""
+    api_key = (settings.GEMINI_API_KEY or "").strip()
+    if api_key and api_key in message:
+        return message.replace(api_key, "[REDACTED]")
+    return message
+
+
+def _parse_json_response(raw_text: Optional[str]) -> Dict[str, Any]:
+    """Parse JSON from Gemini output, stripping optional markdown code fences."""
+    text = (raw_text or "").strip()
+    if not text:
+        return {}
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    return json.loads(text)
+
+
 def is_transient_gemini_error(exc: Exception) -> bool:
     """
     Determine if an exception represents a transient Gemini API failure suitable for retry.
@@ -129,7 +173,7 @@ class InventoryAgentService:
                         "Gemini API transient failure on attempt %d/%d (%s). Retrying in %.2fs...",
                         attempt + 1,
                         self.max_retries + 1,
-                        exc,
+                        _redact_secrets(str(exc)),
                         delay,
                     )
                     if delay > 0:
@@ -137,7 +181,8 @@ class InventoryAgentService:
                 else:
                     break
 
-        raise GeminiServiceError(f"Gemini API {action_name} failed: {str(last_exception)}") from last_exception
+        safe_error = _redact_secrets(str(last_exception))
+        raise GeminiServiceError(f"Gemini API {action_name} failed: {safe_error}") from last_exception
 
     def _build_deterministic_insights_fallback(
         self,
@@ -174,7 +219,7 @@ class InventoryAgentService:
             reorder_advice = (
                 f"Deterministic rules recommend reordering {analysis.total_recommended_reorder_units} total unit(s) "
                 f"across {len(reorder_items)} SKU(s), with an estimated total reorder cost of "
-                f"${analysis.estimated_total_reorder_cost:.2f}."
+                f"{format_inr(analysis.estimated_total_reorder_cost)}."
             )
         else:
             reorder_advice = "No replenishment is currently required; all products are above their reorder thresholds."
@@ -226,6 +271,7 @@ class InventoryAgentService:
         ]
 
         out_of_stock = [i for i in analysis.items if i.status == StockStatus.OUT_OF_STOCK]
+        low_only = [i for i in analysis.items if i.status == StockStatus.LOW_STOCK]
         low_or_oos = [i for i in analysis.items if i.status in (StockStatus.OUT_OF_STOCK, StockStatus.LOW_STOCK)]
         overstock = [i for i in analysis.items if i.status == StockStatus.OVERSTOCK]
 
@@ -241,7 +287,7 @@ class InventoryAgentService:
         if matched_items:
             for item in matched_items[:5]:
                 relevant_skus.append(item.sku)
-                cost_str = f", est. reorder cost ${item.estimated_reorder_cost:.2f}" if item.estimated_reorder_cost is not None else ""
+                cost_str = f", est. reorder cost {format_inr(item.estimated_reorder_cost)}" if item.estimated_reorder_cost is not None else ""
                 answer_parts.append(
                     f"{item.sku} ({item.name}): {item.current_quantity} {item.unit} on hand "
                     f"(status: {item.status.value}, reorder point: {item.reorder_point}, "
@@ -260,22 +306,26 @@ class InventoryAgentService:
                 answer_parts.append("No products are currently out of stock (0 units).")
             referenced_metrics["out_of_stock_count"] = analysis.out_of_stock_count
 
-        if asks_low_or_reorder and not asks_out_of_stock:
-            if low_or_oos:
-                for item in low_or_oos:
+        if asks_low_or_reorder:
+            target_low_items = low_only if asks_out_of_stock else low_or_oos
+            if target_low_items:
+                for item in target_low_items:
                     if item.sku not in relevant_skus:
                         relevant_skus.append(item.sku)
-                prioritized = sorted(low_or_oos, key=lambda i: (0 if i.status == StockStatus.OUT_OF_STOCK else 1, i.current_quantity))
+                prioritized = sorted(target_low_items, key=lambda i: (0 if i.status == StockStatus.OUT_OF_STOCK else 1, i.current_quantity))
                 details = "; ".join(
-                    f"{i.sku} ({i.name}: {i.current_quantity} on hand, reorder {i.recommended_reorder_quantity} {i.unit})"
+                    f"{i.sku} ({i.name}: {i.current_quantity}/{i.reorder_point} {i.unit}, reorder {i.recommended_reorder_quantity} {i.unit})"
                     for i in prioritized[:5]
                 )
+                label = "low-stock item(s)" if asks_out_of_stock else "item(s) need reordering"
                 answer_parts.append(
-                    f"{len(low_or_oos)} item(s) need reordering ({analysis.total_recommended_reorder_units} total units, "
-                    f"est. ${analysis.estimated_total_reorder_cost:.2f}): {details}."
+                    f"{len(target_low_items)} {label} ({analysis.total_recommended_reorder_units} total reorder units, "
+                    f"est. {format_inr(analysis.estimated_total_reorder_cost)}): {details}."
                 )
-            else:
+            elif not (asks_out_of_stock and out_of_stock):
                 answer_parts.append("No items are currently at or below their reorder point.")
+            else:
+                answer_parts.append("No additional low-stock items above 0 units.")
             referenced_metrics["low_stock_count"] = analysis.low_stock_count
             referenced_metrics["total_recommended_reorder_units"] = analysis.total_recommended_reorder_units
             referenced_metrics["estimated_total_reorder_cost"] = analysis.estimated_total_reorder_cost
@@ -297,7 +347,7 @@ class InventoryAgentService:
                 f"{analysis.total_inventory_units} total units, {analysis.out_of_stock_count} out of stock, "
                 f"{analysis.low_stock_count} at/below reorder point, "
                 f"total recommended reorder {analysis.total_recommended_reorder_units} units "
-                f"(est. ${analysis.estimated_total_reorder_cost:.2f})."
+                f"(est. {format_inr(analysis.estimated_total_reorder_cost)})."
             )
             referenced_metrics = {
                 "total_products": analysis.total_products,
@@ -393,7 +443,8 @@ class InventoryAgentService:
             "1. Ground your response strictly on the provided numbers; NEVER invent products or alter recommended quantities. "
             "2. Highlight out-of-stock items as urgent priority. "
             "3. Explain the business importance of reorders and warn if overstock is tying up cash. "
-            "4. Respond with valid JSON matching the exact schema."
+            "4. Format all monetary amounts in Indian Rupees (INR / ₹) without converting numeric values. "
+            "5. Respond with valid JSON matching the exact schema."
         )
 
         prompt = (
@@ -418,7 +469,7 @@ class InventoryAgentService:
                 action_name="request",
             )
             raw_text = getattr(response, "text", "") or "{}"
-            parsed = json.loads(raw_text)
+            parsed = _parse_json_response(raw_text)
             return InventoryInsightsResponse(**parsed)
         except GeminiServiceError as exc:
             if allow_fallback:
@@ -491,7 +542,8 @@ class InventoryAgentService:
             "1. NEVER invent, hallucinate, or assume products, quantities, prices, or suppliers not in the data. "
             "2. If an item or attribute is not found in the inventory data, explicitly state that it does not exist in the store catalog. "
             "3. Do not promise or perform any database writes, purchases, or modifications. "
-            "4. Return a valid JSON object matching the requested schema with keys: 'answer', 'relevant_skus', 'referenced_metrics', 'suggested_followups'."
+            "4. Format all monetary amounts in Indian Rupees (INR / ₹) without converting numeric values. "
+            "5. Return a valid JSON object matching the requested schema with keys: 'answer', 'relevant_skus', 'referenced_metrics', 'suggested_followups'."
         )
 
         prompt = (
@@ -518,7 +570,7 @@ class InventoryAgentService:
                 action_name="request",
             )
             raw_text = getattr(response, "text", "") or "{}"
-            parsed = json.loads(raw_text)
+            parsed = _parse_json_response(raw_text)
             return AgentQueryResponse(**parsed)
         except GeminiServiceError as exc:
             if allow_fallback:

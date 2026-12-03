@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { formatINR } from '../utils/currency';
 import { Product, ProductCreate, ProductUpdate, ProductListResponse } from '../types';
 import { listProducts, createProduct, updateProduct, deleteProduct } from '../services/api';
 import { ProductModal } from './ProductModal';
@@ -222,9 +223,7 @@ export const InventorySection: React.FC<InventorySectionProps> = ({ onNotify }) 
                       </td>
                       <td>{p.reorder_point}</td>
                       <td>
-                        {p.unit_cost !== null && p.unit_cost !== undefined
-                          ? `$${p.unit_cost.toFixed(2)}`
-                          : '—'}
+                        {formatINR(p.unit_cost)}
                       </td>
                       <td>
                         {isOut ? (

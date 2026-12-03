@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatINR } from '../utils/currency';
 import { InventoryAnalysisSummary, ApprovalListResponse, ReorderTaskListResponse } from '../types';
 
 export interface OverviewSectionProps {
@@ -162,10 +163,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
               <div className="fstat">
                 <span className="fstat-label">Estimated Reorder Capital</span>
                 <span className="fstat-val text-success font-bold">
-                  ${(analysis?.estimated_total_reorder_cost ?? 0).toLocaleString(undefined, {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}
+                  {formatINR(analysis?.estimated_total_reorder_cost ?? 0)}
                 </span>
               </div>
             </div>

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Modal } from './Modal';
 import { ApprovalRequest } from '../types';
+import { formatINR } from '../utils/currency';
 
 export interface ExecutionConfirmModalProps {
   isOpen: boolean;
@@ -90,7 +91,7 @@ export const ExecutionConfirmModal: React.FC<ExecutionConfirmModalProps> = ({
             <span className="detail-label">Estimated Cost</span>
             <span className="detail-value">
               {approval.estimated_cost != null
-                ? `$${approval.estimated_cost.toFixed(2)}`
+                ? formatINR(approval.estimated_cost)
                 : 'N/A'}
             </span>
           </div>

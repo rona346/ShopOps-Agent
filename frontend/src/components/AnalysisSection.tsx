@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { formatINR } from '../utils/currency';
 import {
   InventoryAnalysisSummary,
   ProductAnalysisItem,
@@ -151,10 +152,7 @@ export const AnalysisSection: React.FC<AnalysisSectionProps> = ({
             <span className="metric-icon">💰</span>
           </div>
           <div className="metric-value text-success">
-            ${(analysis?.estimated_total_reorder_cost ?? 0).toLocaleString(undefined, {
-              minimumFractionDigits: 2,
-              maximumFractionDigits: 2,
-            })}
+            {formatINR(analysis?.estimated_total_reorder_cost ?? 0)}
           </div>
           <div className="metric-subtext">Based on recorded unit costs</div>
         </div>
@@ -275,7 +273,7 @@ export const AnalysisSection: React.FC<AnalysisSectionProps> = ({
                       </td>
                       <td>
                         {item.estimated_reorder_cost != null && needsReorder
-                          ? `$${item.estimated_reorder_cost.toFixed(2)}`
+                          ? formatINR(item.estimated_reorder_cost)
                           : '—'}
                       </td>
                       <td style={{ maxWidth: '300px', fontSize: '0.85rem' }}>

@@ -796,3 +796,32 @@ test('Suggested question populates userQuery immediately before API resolves and
   assert.equal(ctrl.state.queryResult, null);
   assert.equal(ctrl.state.queryError, 'Service temporarily unavailable');
 });
+
+// ==========================================
+// INR Currency Formatting Tests
+// ==========================================
+const inrFormatter = new Intl.NumberFormat('en-IN', {
+  style: 'currency',
+  currency: 'INR',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+function formatINR(amount) {
+  if (amount === null || amount === undefined || !Number.isFinite(amount)) {
+    return '—';
+  }
+  return inrFormatter.format(amount);
+}
+
+test('formatINR formats amounts in Indian Rupees using en-IN grouping', () => {
+  assert.equal(formatINR(67.5), '₹67.50');
+  assert.equal(formatINR(123456.78), '₹1,23,456.78');
+  assert.equal(formatINR(0), '₹0.00');
+});
+
+test('formatINR returns em-dash for null, undefined, or non-finite values', () => {
+  assert.equal(formatINR(null), '—');
+  assert.equal(formatINR(undefined), '—');
+  assert.equal(formatINR(NaN), '—');
+});

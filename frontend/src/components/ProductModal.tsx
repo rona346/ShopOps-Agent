@@ -204,7 +204,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
             />
           </div>
           <div className="form-group flex-1">
-            <label htmlFor="p-cost">Unit Cost ($)</label>
+            <label htmlFor="p-cost">Unit Cost (₹)</label>
             <input
               id="p-cost"
               name="unit_cost"
