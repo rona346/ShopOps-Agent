@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   InventoryInsightsResponse,
   AgentQueryResponse,
@@ -22,43 +22,96 @@ export const AgentSection: React.FC<AgentSectionProps> = ({ onNotify }) => {
   const [queryResult, setQueryResult] = useState<AgentQueryResponse | null>(null);
   const [queryError, setQueryError] = useState<string | null>(null);
 
+  // Cancellation & stale-response guards
+  const insightsAbortRef = useRef<AbortController | null>(null);
+  const queryAbortRef = useRef<AbortController | null>(null);
+  const insightsReqIdRef = useRef(0);
+  const queryReqIdRef = useRef(0);
+
   const fetchInsights = async () => {
+    insightsAbortRef.current?.abort();
+    const controller = new AbortController();
+    insightsAbortRef.current = controller;
+    const reqId = ++insightsReqIdRef.current;
+
     try {
       setLoadingInsights(true);
       setInsightsError(null);
-      const res = await getAgentInsights();
+      const res = await getAgentInsights(undefined, true, controller.signal);
+      if (reqId !== insightsReqIdRef.current) return;
       setInsights(res);
       onNotify('success', 'Executive inventory briefing updated.');
     } catch (err: any) {
+      if (err?.name === 'AbortError' || reqId !== insightsReqIdRef.current) return;
       setInsightsError(err.message || 'Failed to generate inventory insights');
     } finally {
-      setLoadingInsights(false);
+      if (reqId === insightsReqIdRef.current) {
+        insightsAbortRef.current = null;
+        setLoadingInsights(false);
+      }
     }
+  };
+
+  const handleStopInsights = () => {
+    insightsReqIdRef.current += 1;
+    insightsAbortRef.current?.abort();
+    insightsAbortRef.current = null;
+    setLoadingInsights(false);
   };
 
   useEffect(() => {
     fetchInsights();
+    return () => {
+      insightsAbortRef.current?.abort();
+      queryAbortRef.current?.abort();
+    };
   }, []);
 
   const handleAskQuestion = async (e?: React.FormEvent, customQuery?: string) => {
     if (e) e.preventDefault();
-    const queryToAsk = customQuery || userQuery;
+    const queryToAsk = customQuery !== undefined ? customQuery : userQuery;
+    if (customQuery !== undefined) {
+      setUserQuery(customQuery);
+    }
+
     if (!queryToAsk.trim() || queryToAsk.trim().length < 2) {
       setQueryError('Please enter a query with at least 2 characters.');
       return;
     }
 
+    queryAbortRef.current?.abort();
+    const controller = new AbortController();
+    queryAbortRef.current = controller;
+    const reqId = ++queryReqIdRef.current;
+
     try {
       setQueryLoading(true);
       setQueryError(null);
-      const res = await queryAgent(queryToAsk.trim(), queryCategory.trim() || null);
+      setQueryResult(null);
+      const res = await queryAgent(
+        queryToAsk.trim(),
+        queryCategory.trim() || null,
+        true,
+        controller.signal
+      );
+      if (reqId !== queryReqIdRef.current) return;
       setQueryResult(res);
-      setUserQuery(queryToAsk);
     } catch (err: any) {
+      if (err?.name === 'AbortError' || reqId !== queryReqIdRef.current) return;
       setQueryError(err.message || 'Failed to query inventory assistant');
     } finally {
-      setQueryLoading(false);
+      if (reqId === queryReqIdRef.current) {
+        queryAbortRef.current = null;
+        setQueryLoading(false);
+      }
     }
+  };
+
+  const handleStopQuery = () => {
+    queryReqIdRef.current += 1;
+    queryAbortRef.current?.abort();
+    queryAbortRef.current = null;
+    setQueryLoading(false);
   };
 
   const sampleQuestions = [
@@ -82,12 +135,22 @@ export const AgentSection: React.FC<AgentSectionProps> = ({ onNotify }) => {
         </div>
         <div className="section-header-actions">
           <button
+            type="button"
             className="btn btn-secondary"
             onClick={fetchInsights}
             disabled={loadingInsights}
           >
             {loadingInsights ? 'Analyzing...' : 'Refresh Executive Briefing'}
           </button>
+          {loadingInsights && (
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={handleStopInsights}
+            >
+              Stop
+            </button>
+          )}
         </div>
       </div>
 
@@ -115,12 +178,12 @@ export const AgentSection: React.FC<AgentSectionProps> = ({ onNotify }) => {
 
             <div className="card-body">
               {loadingInsights ? (
-                <div className="loading-state">
+                <div className="loading-state" aria-live="polite">
                   <span className="spin">🤖</span>
                   <p>Synthesizing current inventory health with Gemini...</p>
                 </div>
               ) : insightsError ? (
-                <div className="alert-box alert-warning">
+                <div className="alert-box alert-warning" role="alert" aria-live="polite">
                   <strong>Service Notice:</strong> {insightsError}
                   {insightsError.includes('GEMINI_API_KEY') && (
                     <p style={{ marginTop: '0.5rem', fontSize: '0.85rem' }}>
@@ -227,6 +290,15 @@ export const AgentSection: React.FC<AgentSectionProps> = ({ onNotify }) => {
                     >
                       {queryLoading ? 'Asking...' : 'Ask'}
                     </button>
+                    {queryLoading && (
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        onClick={handleStopQuery}
+                      >
+                        Stop
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -234,6 +306,7 @@ export const AgentSection: React.FC<AgentSectionProps> = ({ onNotify }) => {
                   <input
                     type="text"
                     className="form-control form-control-sm"
+                    aria-label="Optional category filter"
                     placeholder="Optional category filter (e.g. Beverages)"
                     value={queryCategory}
                     onChange={(e) => setQueryCategory(e.target.value)}
@@ -261,14 +334,14 @@ export const AgentSection: React.FC<AgentSectionProps> = ({ onNotify }) => {
 
               {/* Query Error */}
               {queryError && (
-                <div className="alert-box alert-warning" style={{ marginTop: '1rem' }}>
+                <div className="alert-box alert-warning" role="alert" aria-live="polite" style={{ marginTop: '1rem' }}>
                   <strong>Notice:</strong> {queryError}
                 </div>
               )}
 
               {/* Query Result Display */}
               {queryLoading ? (
-                <div className="loading-state" style={{ marginTop: '1.5rem' }}>
+                <div className="loading-state" aria-live="polite" style={{ marginTop: '1.5rem' }}>
                   <span className="spin">🤖</span>
                   <p>Consulting inventory database...</p>
                 </div>

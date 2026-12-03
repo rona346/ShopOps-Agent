@@ -81,8 +81,8 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   try {
     let response = await fetch(url, { ...options, headers });
 
-    // Reactive retry on 401: attempt token refresh once
-    if (response.status === 401 && token) {
+    // Reactive retry on 401: attempt token refresh once (skip if aborted)
+    if (response.status === 401 && token && !options.signal?.aborted) {
       const refreshed = await refreshSupabaseToken();
       if (refreshed) {
         token = refreshed;
@@ -121,6 +121,9 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
 
     return await response.json();
   } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw err;
+    }
     if (err instanceof ApiError) {
       throw err;
     }
@@ -222,24 +225,29 @@ export async function getReorderRecommendations(
 // ==========================================
 export async function getAgentInsights(
   category?: string,
-  allowFallback: boolean = true
+  allowFallback: boolean = true,
+  signal?: AbortSignal
 ): Promise<InventoryInsightsResponse> {
   const params = new URLSearchParams();
   if (category) params.append('category', category);
   if (allowFallback) params.append('allow_fallback', 'true');
   const qs = params.toString();
-  return request<InventoryInsightsResponse>(`/api/v1/agent/insights${qs ? `?${qs}` : ''}`);
+  return request<InventoryInsightsResponse>(`/api/v1/agent/insights${qs ? `?${qs}` : ''}`, {
+    signal,
+  });
 }
 
 export async function queryAgent(
   query: string,
   category?: string | null,
-  allowFallback: boolean = true
+  allowFallback: boolean = true,
+  signal?: AbortSignal
 ): Promise<AgentQueryResponse> {
   const qs = allowFallback ? '?allow_fallback=true' : '';
   return request<AgentQueryResponse>(`/api/v1/agent/query${qs}`, {
     method: 'POST',
     body: JSON.stringify({ query, category: category || null }),
+    signal,
   });
 }
 

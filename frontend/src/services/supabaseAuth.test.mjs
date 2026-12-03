@@ -600,3 +600,199 @@ test('Agent display state shows Rule-Based Fallback badge and warning when is_ai
   assert.equal(state.answerBadge, 'Rule-Based Answer');
   assert.match(state.warningMessage, /temporarily unavailable/i);
 });
+
+// ==========================================
+// Stop Generation, AbortError & Ask AI UX Tests
+// ==========================================
+async function executeApiRequestWithAbort(endpoint, options = {}, authContext) {
+  const url = `${authContext.apiBaseUrl}${endpoint}`;
+  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+  try {
+    const response = await fetch(url, { ...options, headers });
+    if (!response.ok) {
+      throw new ApiError(response.status, `Error ${response.status}`);
+    }
+    return await response.json();
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw err;
+    }
+    if (err instanceof ApiError) {
+      throw err;
+    }
+    throw new ApiError(0, err?.message || 'Network error connecting to backend service');
+  }
+}
+
+function createAskController(queryAgentFn) {
+  const state = {
+    userQuery: '',
+    queryLoading: false,
+    queryResult: null,
+    queryError: null,
+    reqId: 0,
+    controller: null,
+  };
+
+  async function ask(customQuery) {
+    const queryToAsk = customQuery !== undefined ? customQuery : state.userQuery;
+    if (customQuery !== undefined) {
+      state.userQuery = customQuery;
+    }
+    if (!queryToAsk.trim() || queryToAsk.trim().length < 2) {
+      state.queryError = 'Please enter a query with at least 2 characters.';
+      return;
+    }
+
+    state.controller?.abort();
+    const controller = new AbortController();
+    state.controller = controller;
+    const reqId = ++state.reqId;
+
+    state.queryLoading = true;
+    state.queryError = null;
+    state.queryResult = null;
+
+    try {
+      const res = await queryAgentFn(queryToAsk.trim(), controller.signal);
+      if (reqId !== state.reqId) return;
+      state.queryResult = res;
+    } catch (err) {
+      if (err?.name === 'AbortError' || reqId !== state.reqId) return;
+      state.queryError = err.message || 'Failed to query inventory assistant';
+    } finally {
+      if (reqId === state.reqId) {
+        state.controller = null;
+        state.queryLoading = false;
+      }
+    }
+  }
+
+  function stop() {
+    state.reqId += 1;
+    state.controller?.abort();
+    state.controller = null;
+    state.queryLoading = false;
+  }
+
+  return { state, ask, stop };
+}
+
+test('AbortError propagates without wrapping into ApiError(0)', async () => {
+  const originalFetch = global.fetch;
+  const controller = new AbortController();
+
+  global.fetch = async (_url, opts) => {
+    assert.equal(opts.signal, controller.signal);
+    const err = new Error('The operation was aborted');
+    err.name = 'AbortError';
+    throw err;
+  };
+
+  try {
+    controller.abort();
+    await assert.rejects(
+      async () => {
+        await executeApiRequestWithAbort(
+          '/api/v1/agent/query?allow_fallback=true',
+          { method: 'POST', signal: controller.signal },
+          { apiBaseUrl: 'https://shopops-backend.example.com' }
+        );
+      },
+      (err) => err.name === 'AbortError' && !(err instanceof ApiError)
+    );
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('Stop cancels in-flight query, resets loading immediately, and allows resubmission', async () => {
+  let resolveFirst;
+  let callIndex = 0;
+
+  const mockQueryAgent = async (q, signal) => {
+    callIndex += 1;
+    if (callIndex === 1) {
+      return new Promise((resolve, reject) => {
+        resolveFirst = resolve;
+        signal.addEventListener('abort', () => {
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    }
+    return { answer: `Answer for: ${q}`, relevant_skus: [], referenced_metrics: {}, suggested_followups: [] };
+  };
+
+  const ctrl = createAskController(mockQueryAgent);
+  const firstPromise = ctrl.ask('First question');
+  assert.equal(ctrl.state.queryLoading, true);
+
+  ctrl.stop();
+  assert.equal(ctrl.state.queryLoading, false);
+  assert.equal(ctrl.state.queryError, null);
+  await firstPromise;
+
+  // Immediate resubmission works
+  await ctrl.ask('Second question');
+  assert.equal(ctrl.state.queryLoading, false);
+  assert.equal(ctrl.state.queryResult.answer, 'Answer for: Second question');
+  if (resolveFirst) resolveFirst({ answer: 'Stale first answer' });
+  assert.equal(ctrl.state.queryResult.answer, 'Answer for: Second question');
+});
+
+test('Stale response cannot overwrite newer query result', async () => {
+  let resolveFirst;
+  let callIndex = 0;
+
+  const mockQueryAgent = async (q) => {
+    callIndex += 1;
+    if (callIndex === 1) {
+      return new Promise((resolve) => {
+        resolveFirst = resolve;
+      });
+    }
+    return { answer: `Fresh: ${q}`, relevant_skus: [], referenced_metrics: {}, suggested_followups: [] };
+  };
+
+  const ctrl = createAskController(mockQueryAgent);
+  const p1 = ctrl.ask('Older query');
+  await ctrl.ask('Newer query');
+  assert.equal(ctrl.state.queryResult.answer, 'Fresh: Newer query');
+
+  // Late resolution of request 1 must be suppressed
+  resolveFirst({ answer: 'Stale: Older query' });
+  await p1;
+  assert.equal(ctrl.state.queryResult.answer, 'Fresh: Newer query');
+});
+
+test('Suggested question populates userQuery immediately before API resolves and clears stale result on error', async () => {
+  let rejectSecond;
+  let callIndex = 0;
+
+  const mockQueryAgent = async (q) => {
+    callIndex += 1;
+    if (callIndex === 1) {
+      return { answer: `Ok: ${q}`, relevant_skus: ['COF-01'], referenced_metrics: {}, suggested_followups: [] };
+    }
+    return new Promise((_resolve, reject) => {
+      rejectSecond = reject;
+    });
+  };
+
+  const ctrl = createAskController(mockQueryAgent);
+  await ctrl.ask('Which items are out of stock?');
+  assert.equal(ctrl.state.userQuery, 'Which items are out of stock?');
+  assert.equal(ctrl.state.queryResult.answer, 'Ok: Which items are out of stock?');
+
+  // Start second query with suggested pill -> userQuery updates and previous queryResult clears immediately
+  const p2 = ctrl.ask('What is our total recommended reorder cost?');
+  assert.equal(ctrl.state.userQuery, 'What is our total recommended reorder cost?');
+  assert.equal(ctrl.state.queryResult, null);
+
+  rejectSecond(new Error('Service temporarily unavailable'));
+  await p2;
+  assert.equal(ctrl.state.queryResult, null);
+  assert.equal(ctrl.state.queryError, 'Service temporarily unavailable');
+});
