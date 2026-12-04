@@ -3,9 +3,9 @@
 > **Autonomous Inventory Intelligence & Safe Human-in-the-Loop Operations for Small Retailers**  
 > *Homingo Hack Days — Agents Track Submission*
 
-[![Backend Tests](https://img.shields.io/badge/backend%20tests-113%20passed-brightgreen)](#verification--testing)
+[![Backend Tests](https://img.shields.io/badge/backend%20tests-142%20passed-brightgreen)](#verification--testing)
 [![E2E Smoke Tests](https://img.shields.io/badge/e2e%20smoke%20tests-12%20passed-brightgreen)](#verification--testing)
-[![Frontend Tests](https://img.shields.io/badge/frontend%20tests-9%20passed-brightgreen)](#verification--testing)
+[![Frontend Tests](https://img.shields.io/badge/frontend%20tests-18%20passed-brightgreen)](#verification--testing)
 [![Frontend](https://img.shields.io/badge/frontend-React%2018%20%2B%20Vite%20%28Vercel%29-blue)](#tech-stack)
 [![Backend](https://img.shields.io/badge/backend-FastAPI%20%2B%20Python%20%28Render%29-009688)](#tech-stack)
 [![Database](https://img.shields.io/badge/database-Supabase%20PostgreSQL%20%28RLS%29-3ECF8E)](#supabase-database-schema--migration)
@@ -26,9 +26,21 @@
 9. [Tech Stack](#tech-stack)
 10. [Environment Variables & Configuration](#environment-variables--configuration)
 11. [Local Quickstart & Setup](#local-quickstart--setup)
-12. [Verification & Testing](#verification--testing)
-13. [Deployment & Live Cloud Verification Guide](#deployment--live-cloud-verification-guide)
-14. [Demo Video & Walkthrough Script](#demo-video--walkthrough-script)
+12. [API Overview](#api-overview)
+13. [Verification & Testing](#verification--testing)
+14. [Deployment & Known Limitations](#deployment--known-limitations)
+15. [Demo Video & Walkthrough Script](#demo-video--walkthrough-script)
+
+---
+
+## Release & Deployment URLs
+
+| Resource | Details |
+| :--- | :--- |
+| **Release Commit** | `3595f338b521ea77e91aeae0c1d8537026456c6c` |
+| **GitHub Repository** | https://github.com/rona346/ShopOps-Agent |
+| **Production Frontend (Vercel)** | https://shop-ops-agent.vercel.app |
+| **Production Backend (Render)** | https://shopops-agent.onrender.com |
 
 ---
 
@@ -80,7 +92,7 @@ ShopOps Agent preserves a rigorous, cyclical 7-stage autonomous operational loop
 2. **Analyze:** Purely deterministic classification of inventory health into four distinct states: `out_of_stock`, `low_stock`, `normal`, and `overstock`.
 3. **Plan:** Computes exact replenishment quantities and projected cash outlay using mathematical formulas (e.g., `recommended_quantity = max(reorder_point * 2 - current_quantity, reorder_point)`).
 4. **Ask Approval:** Transforms actionable plans into structured, transparent approval requests (`pending` status) with full unit economics and reasoning for the business owner.
-5. **Execute:** Upon explicit owner approval, executes an **internal reorder task** (`created` status). Strictly forbids automated external ordering or unsupervised credit card charges.
+5. **Execute:** Upon explicit owner approval, executes an **internal reorder task** (`created` status) only. Strictly forbids automated external supplier ordering, payment processing, or modifying on-hand inventory counts.
 6. **Verify:** Asserts execution invariants—locks the approval request against duplicate execution (idempotency), confirms task logging in the operational backlog, and verifies on-hand inventory counts remain unchanged.
 7. **Report:** Gemini AI synthesizes deterministic metrics into natural-language executive briefings, highlights urgency, and responds to owner questions.
 
@@ -100,7 +112,14 @@ ShopOps Agent enforces a **strict architectural separation of concerns**:
 | **Execution Eligibility** | Strict state machine gate (`status == 'approved'`) | Cannot trigger or bypass approval or execution |
 | **Conversational Inquiries** | Supplies verified structured context payload | Answers natural language questions grounded in verified data |
 
-> **Key Invariant:** Gemini never calculates quantities or costs. It consumes the structured JSON payload produced by the deterministic engine and translates it into actionable business intelligence.
+> **Key Invariant:** Gemini never calculates quantities or costs. It consumes the structured JSON payload produced by the deterministic engine and translates it into actionable business intelligence. All currency displays across inventory, analysis, AI insights/fallback, approvals, and reorder tasks are standardized in **INR (`₹`)**.
+
+### Gemini Fallback Behavior & Reliability Controls
+
+- **Bounded Timeout & Retries:** `get_gemini_client()` configures `DEFAULT_GEMINI_TIMEOUT_MS = 20_000` (20 seconds) via `google.genai.types.HttpOptions` so hung upstream requests fail fast and retry transient errors without blocking the API.
+- **Deterministic Fallback (`allow_fallback=true`):** When `GEMINI_API_KEY` is unconfigured, times out, or fails, `GET /api/v1/agent/insights` and `POST /api/v1/agent/query` return deterministic rule-based responses (`is_ai_generated: false`) derived from the Python analysis engine. The frontend surfaces a **Rule-Based Fallback** badge when `is_ai_generated` is `false`.
+- **Safe Parsing & Key Redaction:** Markdown-fenced JSON responses from Gemini are stripped and parsed cleanly, and API keys are redacted from logged/returned error messages.
+- **Request Cancellation & Stale-Response Protection:** The AI Assistant UI supports **Stop Generation** via `AbortController` and guards against stale responses overwriting newer queries.
 
 ---
 
@@ -176,8 +195,8 @@ ShopOps_Agent/
 │   │   │   └── execution.py          # Action execution & idempotency coordinator
 │   │   └── main.py                # FastAPI entrypoint, exception handlers, and CORS
 │   ├── migrations/                # Backend migration mirror (001_initial_schema.sql)
-│   ├── tests/                     # 113 comprehensive automated tests
-│   │   ├── run_tests.py           # Automated regression runner (113 passing tests)
+│   ├── tests/                     # 142 comprehensive automated tests
+│   │   ├── run_tests.py           # Automated regression runner (142 passing tests)
 │   │   ├── smoke_test_e2e.py      # 12-step end-to-end operational lifecycle test
 │   │   ├── test_auth_api.py       # Supabase JWT & owner authorization tests
 │   │   ├── test_supabase_repositories.py # Supabase PostgreSQL repository tests
@@ -271,7 +290,7 @@ To apply the database schema to your Supabase project:
 | **Backend Auth** | **Supabase JWT** + PyJWT | Cryptographic token verification & `OWNER_EMAIL` authorization |
 | **Frontend Framework** | **React 18**, **TypeScript**, **Vite** | Responsive, accessible retail owner dashboard |
 | **Frontend Auth** | **Supabase GoTrue REST** | Lightweight, zero-dependency token storage & refresh |
-| **Testing Harness** | `unittest`, `node:test`, `httpx` | 113 backend unit tests, 12-step smoke test, frontend auth tests |
+| **Testing Harness** | `unittest`, `node:test`, `httpx` | 142 backend unit/integration tests, 12-step smoke test, 18 frontend tests |
 
 ---
 
@@ -282,13 +301,22 @@ To apply the database schema to your Supabase project:
 | Variable Name | Description | Required | Example |
 | :--- | :--- | :---: | :--- |
 | `ENVIRONMENT` | Runtime environment (`production` or `development`) | Yes | `production` |
+| `PORT` | Backend HTTP server port | No | `8000` |
+| `API_V1_PREFIX` | Versioned API route prefix | No | `/api/v1` |
 | `OWNER_EMAIL` | Authorized store owner email | Yes | `owner@yourstore.com` |
+| `DEV_AUTH_TOKEN` | Local dev bearer token (ignored in `production`) | No | `shopops-dev-owner-token` |
+| `ENABLE_DEV_AUTH` | Enables dev bearer token when `ENVIRONMENT=development` | No | `true` |
 | `SUPABASE_URL` | Supabase project URL | Yes | `https://<ref>.supabase.co` |
+| `SUPABASE_KEY` | Optional Supabase key fallback | No | *Confidential secret* |
 | `SUPABASE_SERVICE_ROLE_KEY` | Privileged secret key for database operations | Yes | *Confidential secret* |
 | `SUPABASE_JWT_SECRET` | Secret used to verify Supabase JWT signatures | Yes | *Confidential secret* |
+| `DATABASE_URL` | Optional direct PostgreSQL connection string | No | *Confidential secret* |
 | `GEMINI_API_KEY` | Google AI Studio API key | Yes | *Confidential secret* |
+| `GEMINI_MODEL` | Gemini model identifier (default `gemini-3.8-flash`) | No | `gemini-3.8-flash` |
 | `CORS_ORIGINS` | Permitted frontend origins | Yes | `https://shop-ops-agent.vercel.app` |
 | `CORS_ORIGIN_REGEX` | Permitted origin regex for preview branches | No | `^https:\/\/.*\.vercel\.app$` |
+| `FIREBASE_PROJECT_ID` | Optional legacy Firebase project ID fallback | No | `your_firebase_project_id` |
+| `FIREBASE_CREDENTIALS_PATH` | Optional legacy Firebase service account path | No | `serviceAccountKey.json` |
 
 > [!CAUTION]
 > **Security Guardrail:** `SUPABASE_SERVICE_ROLE_KEY` and `SUPABASE_JWT_SECRET` must **ONLY** be set on the backend. Never commit them to Git or expose them in frontend environments.
@@ -343,22 +371,41 @@ npm run dev
 
 ---
 
+## API Overview
+
+All `/api/v1/*` business endpoints require a valid Supabase `Bearer` JWT matching `OWNER_EMAIL` in production (except public `/`, `/health`, and `/api/v1/auth/status`).
+
+| Area | Endpoints | Purpose |
+| :--- | :--- | :--- |
+| **Core & Health** | `GET /`, `GET /health` | Service metadata and standalone health probe |
+| **Authentication** | `GET /api/v1/auth/status`, `GET /api/v1/auth/me` | Active auth provider status and verified owner profile |
+| **Inventory** | `GET / POST /api/v1/inventory`, `GET / PATCH / DELETE /api/v1/inventory/{product_id}`, `GET /api/v1/inventory/low-stock` | Product CRUD, unique SKU enforcement, search, pagination, low-stock filter |
+| **Analysis** | `GET /api/v1/inventory/analysis`, `GET /api/v1/inventory/reorder-recommendations` | Deterministic stock classification and INR (`₹`) reorder planning |
+| **AI Agent** | `GET /api/v1/agent/insights`, `POST /api/v1/agent/query` | Gemini briefings & grounded Q&A with deterministic fallback (`allow_fallback=true`) |
+| **Approvals** | `GET / POST /api/v1/approvals`, `POST /api/v1/approvals/from-recommendation`, `PATCH /api/v1/approvals/{request_id}`, `POST /api/v1/approvals/{request_id}/approve\|reject\|execute` | Owner HITL proposal review, quantity adjustment, decision, and execution trigger |
+| **Reorder Tasks** | `GET /api/v1/tasks`, `GET /api/v1/tasks/{task_id}`, `GET /api/v1/tasks/by-approval/{approval_id}` | Internal reorder task audit log and 1:1 approval linkage |
+
+---
+
 ## Verification & Testing
 
-The project maintains a multi-tiered test suite covering backend logic, E2E smoke steps, and frontend token management:
+The project maintains a multi-tiered test suite covering backend logic, E2E smoke steps, and frontend unit tests:
 
-### 1. Backend Regression Suite (113 Tests)
-Runs all unit and integration tests across inventory CRUD, deterministic analysis, Gemini AI prompts, approval state machine, execution idempotency, Supabase repositories, and JWT auth:
+### 1. Backend Regression Suite (142 Tests)
+Runs all unit and integration tests across inventory CRUD, deterministic analysis, Gemini AI prompts/fallback/redaction, approval state machine, execution idempotency, Supabase repositories, CORS/error sanitization, and JWT auth:
 ```bash
 cd backend
 .\venv\Scripts\python.exe tests/run_tests.py
 ```
 ```text
-Ran 113 tests in 0.520s
+Ran 142 tests in 1.214s
 OK
 ============================================================
 TEST EXECUTION SUMMARY:
-Total Tests Run: 113 | Passed: 113 | Failures: 0 | Errors: 0
+Total Tests Run: 142
+Passed: 142
+Failures: 0
+Errors: 0
 ============================================================
 ```
 
@@ -383,17 +430,16 @@ cd backend
   [STEP 12 PASS] Authentication verified (401 on unauthenticated) & unconfigured handling verified.
 ```
 
-### 3. Frontend Authentication Unit Tests (3 Tests)
-Verifies configuration detection, token session persistence, and expiration buffer math:
+### 3. Frontend Unit Tests (18 Tests)
+Verifies Supabase config detection, token lifecycle & 401 reactive retry, AI fallback helper state, `AbortController` cancellation/stale-response protection, and `formatINR` currency formatting:
 ```bash
 cd frontend
 npm test
 ```
 ```text
-✔ isSupabaseConfigured detects valid vs placeholder configurations
-✔ storeAuthSession and clearAuthSession manage token lifecycle
-✔ isTokenExpired returns true when token is expired or within 60s buffer
-ℹ tests 3 | pass 3 | fail 0 | duration_ms 70ms
+ℹ tests 18
+ℹ pass 18
+ℹ fail 0
 ```
 
 ### 4. Frontend Production Build & Typecheck
@@ -410,30 +456,20 @@ dist/assets/index-PkxdVGGt.js   449.20 kB │ gzip: 119.00 kB
 
 ---
 
-## Deployment & Live Cloud Verification Guide
+## Deployment & Known Limitations
 
-### Completed Local / Mock Verification
-- [x] 113 backend unit tests passed.
-- [x] 12 E2E workflow smoke test steps passed.
-- [x] 9 frontend auth and reactive retry unit tests passed.
-- [x] Frontend TypeScript compilation and Vite build succeeded with 0 errors.
+### Verified Release State (`3595f338b521ea77e91aeae0c1d8537026456c6c`)
+- [x] **142/142** backend unit and integration tests passed (`backend/tests/run_tests.py`).
+- [x] **18/18** frontend unit tests passed (`npm test`).
+- [x] Local `HEAD` and GitHub `main` verified at `3595f338b521ea77e91aeae0c1d8537026456c6c`.
+- [x] Production frontend (`https://shop-ops-agent.vercel.app`) and backend (`https://shopops-agent.onrender.com`) deployed on `3595f338b521ea77e91aeae0c1d8537026456c6c`.
 
-### Pending Live Cloud Verification Steps
-To verify the application live in production after pushing code:
-
-1. **Supabase Setup:**
-   - Execute the migration [supabase/migrations/20261124000001_initial_shopops_schema.sql](file:///c:/Users/gupta/Desktop/ShopOps_Agent/supabase/migrations/20261124000001_initial_shopops_schema.sql) in your Supabase SQL Editor.
-   - In Supabase Auth &rarr; Users, create a store owner user matching your `OWNER_EMAIL`.
-2. **Render Backend Deployment:**
-   - In the Render Dashboard, update the environment variables for `shopops-agent`:
-     `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET`, `OWNER_EMAIL`, `GEMINI_API_KEY`.
-   - Verify health: `curl https://shopops-agent.onrender.com/health` returns `status: healthy`.
-   - Verify auth provider: `curl https://shopops-agent.onrender.com/api/v1/auth/status` returns `"auth_provider": "supabase"`.
-3. **Vercel Frontend Deployment:**
-   - In the Vercel Dashboard, update environment variables for `shop-ops-agent`:
-     `VITE_API_BASE_URL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`.
-   - Trigger a redeploy.
-   - Open `https://shop-ops-agent.vercel.app`, sign in with the store owner account, and verify that inventory, analysis, and approvals load live data.
+### Known Limitations
+1. **Non-Atomic Multi-Step Execution:** `ActionExecutionService.execute_approval` orchestrates sequential HTTP PostgREST calls (`create_task` → `get_task` persistence verification → `mark_executed`) rather than a single PostgreSQL SQL transaction. If `mark_executed` fails after `create_task` succeeds, the `reorder_tasks` row will exist while `approval_requests.status` remains `approved`. Subsequent retries remain safely blocked by `uq_reorder_tasks_approval_id` (`DuplicateExecutionError`, HTTP `400`).
+2. **Internal Task Execution Only:** Executing an approval creates an internal `ReorderTask` record for store-owner follow-up; it does not dispatch supplier emails/POs, process payments, or modify on-hand inventory quantities.
+3. **Legacy Firestore Fallback:** If Supabase is unconfigured and the legacy `FirestoreTaskService` is used, Firestore lacks a database-level unique constraint on `approval_id` (production deployments use Supabase PostgreSQL).
+4. **Render Free-Tier Cold Starts & Client Blockers:** Initial requests to `https://shopops-agent.onrender.com` after idle periods may experience cold-start latency, and strict browser privacy extensions may block client-side `/health` probes (`net::ERR_BLOCKED_BY_CLIENT`).
+5. **Authenticated Production Smoke Test on `3595f33`:** The unauthenticated sign-in screen on `https://shop-ops-agent.vercel.app` was verified, while full authenticated interactive verification on commit `3595f338b521ea77e91aeae0c1d8537026456c6c` requires signing in with the configured `OWNER_EMAIL` account.
 
 ---
 

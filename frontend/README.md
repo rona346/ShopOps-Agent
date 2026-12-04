@@ -23,10 +23,9 @@ A modern, responsive, and accessible React + Vite + TypeScript dashboard for ret
    - One-click **"Request Reorder"** action to generate a pending approval directly from a recommendation.
 
 4. **AI Inventory Agent (`/agent`)**:
-   - **Executive Briefing**: High-level store operational summary, critical stock alerts, replenishment guidance, and capital-release suggestions powered by Gemini.
-   - **Interactive Q&A Assistant**: Ask natural-language inventory questions with grounded answers, referenced SKU tags, ground-truth metric tags, and clickable follow-up queries.
-   - Clear architectural distinction between deterministic calculations (source of truth) and AI explanations.
-   - Graceful 503 notification if `GEMINI_API_KEY` is unconfigured.
+   - **Executive Briefing**: High-level store operational summary, critical stock alerts, replenishment guidance, and capital-release suggestions powered by Gemini (with **Rule-Based Fallback** badge when `is_ai_generated` is `false`).
+   - **Interactive Q&A Assistant**: Ask natural-language inventory questions with grounded answers, referenced SKU tags, ground-truth metric tags, clickable follow-up queries, and **Stop Generation** (`AbortController`) cancellation with stale-response protection.
+   - Clear architectural distinction between deterministic calculations (source of truth) and AI explanations, with all currency amounts formatted in **INR (`₹`)**.
 
 5. **Owner Approval Workflow (`/approvals`)**:
    - Small business owner authorization control.
@@ -86,3 +85,10 @@ Open [http://localhost:5173](http://localhost:5173) in your browser.
 npm run build
 ```
 Runs `tsc -b && vite build` ensuring zero TypeScript compilation or linting errors.
+
+### Unit Tests (18 Tests)
+
+```bash
+npm test
+```
+Runs `node --test src/services/supabaseAuth.test.mjs` covering Supabase auth/token refresh, AI fallback state helpers, `AbortController` cancellation/stale-response protection, and `formatINR` currency formatting (18/18 passing).

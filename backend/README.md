@@ -62,7 +62,7 @@ backend/
 │   ├── test_execution_api.py        # API tests for execution trigger and /tasks endpoints
 │   ├── test_auth_api.py             # API tests for Supabase & Firebase auth, owner authorization
 │   ├── test_supabase_repositories.py# Unit tests for Supabase PostgreSQL repositories
-│   └── run_tests.py                 # Automated test runner (113 tests)
+│   └── run_tests.py                 # Automated test runner (142 tests)
 ├── .env.example                     # Environment template (no secrets)
 ├── requirements.txt                 # Backend dependencies
 └── README.md                        # Documentation
@@ -93,7 +93,7 @@ backend/
   - Dedicated `InventoryAgentService` consuming deterministic inventory analysis.
   - Structured executive inventory briefings for small retail business owners (`GET /api/v1/agent/insights`).
   - Grounded natural language Q&A endpoint (`POST /api/v1/agent/query`).
-  - Safety constraints: zero database write permissions, zero side-effects, hallucination guards, and clean error handling (503 when unconfigured, 502 on model failure).
+  - Safety constraints: zero database write permissions, zero side-effects, bounded 20s HTTP timeout (`DEFAULT_GEMINI_TIMEOUT_MS = 20_000`), markdown-fenced JSON parsing, API key redaction in errors, and deterministic rule-based fallback (`allow_fallback=true`, `is_ai_generated=false`).
 - **Phase 5: Owner Approval Workflow**:
   - Structured human-in-the-loop approval requests persisted in collection `approval_requests`.
   - Generates approval requests directly from deterministic reorder recommendations.
@@ -103,27 +103,28 @@ backend/
 - **Phase 6: Approved Action Execution & Verification**:
   - Dedicated `ActionExecutionService` converting approved proposals into internal reorder tasks in collection `reorder_tasks`.
   - **Pre-execution Gate**: Only requests with status `approved` can be executed.
-  - **Idempotency**: Prevents duplicate task creation if an approved request is executed more than once.
-  - **Verification Gate**: Verifies task persistence in Firestore before transitioning the source approval to `executed`.
+  - **Idempotency**: Prevents duplicate task creation via `get_task_by_approval_id` pre-checks and PostgreSQL `UNIQUE (approval_id)` (`uq_reorder_tasks_approval_id`).
+  - **Verification Gate & Known Limitation**: Verifies task persistence before transitioning the source approval to `executed`. Note that `ActionExecutionService.execute_approval` runs sequential HTTP PostgREST calls (`create_task` -> `get_task` -> `mark_executed`) rather than a single SQL transaction; if `mark_executed` fails after `create_task`, `uq_reorder_tasks_approval_id` still blocks duplicate task creation on retry.
   - **Failure Handling**: If task creation fails, the approval request remains in `approved` state.
-  - **Inventory Immutability**: Inventory quantity is **not** increased upon task creation. Stock updates will occur only upon verified physical delivery receipt in subsequent operational workflows.
+  - **Inventory Immutability**: Inventory quantity is **not** increased upon task creation. Stock updates occur only upon verified physical delivery receipt.
 
-> **Security & Authentication Note**:
-> Authentication is **not implemented yet**. The API is currently intended for **local development and hackathon demonstration use only**. Firebase Authentication token validation will be added in a future phase.
+> **Authentication & Authorization:**
+> All `/api/v1/*` business endpoints (except public `/`, `/health`, and `/api/v1/auth/status`) enforce Supabase JWT verification and `OWNER_EMAIL` authorization, failing closed with `401 Unauthorized` or `403 Forbidden` in production.
 
 ### Future Functionality (Subsequent Phases)
 - **Supplier Order Dispatch & Delivery Receipt**: Real external supplier email/API communication, delivery tracking, and receiving workflow to increment inventory.
-- **Firebase Authentication**: User token verification and shop-level multitenancy security.
 
 ---
 
 ## API Endpoints Overview
 
-### Core & Health
+### Core, Health & Auth
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/` | Application metadata and documentation links |
 | `GET` | `/health` | Standalone health status probe (independent of credentials) |
+| `GET` | `/api/v1/auth/status` | Public auth provider status (`supabase` / `firebase` / `dev`) |
+| `GET` | `/api/v1/auth/me` | Verified store owner profile (requires `Bearer` JWT) |
 
 ### Inventory (`/api/v1/inventory`)
 | Method | Endpoint | Description | Query Parameters |
@@ -199,15 +200,5 @@ cd backend
 python tests/run_tests.py
 ```
 
-### Test Suite Structure (80 Tests Total):
-- `tests/test_models.py`: 8 tests (product schema validation, SKU normalization, low-stock logic).
-- `tests/test_inventory_api.py`: 11 tests (inventory CRUD, pagination, search, low-stock filters).
-- `tests/test_firestore_unconfigured.py`: 3 tests (unconfigured Firebase handling).
-- `tests/test_analysis_service.py`: 8 tests (deterministic stock classification, reorder targets, overstock rules).
-- `tests/test_analysis_api.py`: 4 tests (`/analysis` and `/reorder-recommendations` endpoints).
-- `tests/test_agent_service.py`: 5 tests (Gemini prompt grounding, insights parsing, missing keys, API errors).
-- `tests/test_agent_api.py`: 5 tests (`/agent/insights` and `/agent/query` integration).
-- `tests/test_approval_service.py`: 11 tests (approval lifecycle, quantity edits, cost recalculation, invalid state transitions, non-destruction).
-- `tests/test_approval_api.py`: 11 tests (`/approvals` REST endpoints, status filters, transitions, 422 validations, unconfigured Firestore 503).
-- `tests/test_execution_service.py`: 6 tests (executing approved requests, rejecting pending/rejected, duplicate execution prevention, task verification, failure safety, inventory immutability).
-- `tests/test_execution_api.py`: 8 tests (`/approvals/{id}/execute` endpoint, duplicate 400s, `/tasks` list/pagination, `/tasks/{id}`, `/tasks/by-approval/{id}`, unconfigured Firestore 503).
+### Test Suite Summary (142 Tests Total):
+All 142 backend tests pass via `python tests/run_tests.py` across `test_models.py`, `test_inventory_api.py`, `test_firestore_unconfigured.py`, `test_analysis_service.py`, `test_analysis_api.py`, `test_agent_service.py`, `test_agent_api.py`, `test_approval_service.py`, `test_approval_api.py`, `test_execution_service.py`, `test_execution_api.py`, `test_auth_api.py`, `test_supabase_repositories.py`, and `test_cors_and_errors.py`.
