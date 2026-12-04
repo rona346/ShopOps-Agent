@@ -10,30 +10,31 @@
 [![Backend](https://img.shields.io/badge/backend-FastAPI%20%2B%20Python%20%28Render%29-009688)](#tech-stack)
 [![Database](https://img.shields.io/badge/database-Supabase%20PostgreSQL%20%28RLS%29-3ECF8E)](#supabase-database-schema--migration)
 [![Auth](https://img.shields.io/badge/auth-Supabase%20Auth%20%28JWT%29-green)](#authentication--security-architecture)
-[![Gemini](https://img.shields.io/badge/AI-Google%20Gemini%202.5%20Flash-orange)](#deterministic-math--gemini-ai-why-the-hybrid-model-matters)
+[![Gemini](https://img.shields.io/badge/AI-Gemini%203.8%20Flash-orange)](#deterministic-math--gemini-ai-why-the-hybrid-model-matters)
 
 ---
 
 ## Table of Contents
-1. [The Real Problem ShopOps Agent Solves](#the-real-problem-shopops-agent-solves)
-2. [Target User: The Independent Small Retailer](#target-user-the-independent-small-retailer)
-3. [The Autonomous Agent Workflow (7 Stages)](#the-autonomous-agent-workflow-7-stages)
-4. [Deterministic Math + Gemini AI: Why the Hybrid Model Matters](#deterministic-math--gemini-ai-why-the-hybrid-model-matters)
-5. [Owner Approval & Execution Safety Guarantees](#owner-approval--execution-safety-guarantees)
-6. [System Architecture](#system-architecture)
-7. [Authentication & Security Architecture](#authentication--security-architecture)
-8. [Supabase Database Schema & Migration](#supabase-database-schema--migration)
-9. [Tech Stack](#tech-stack)
-10. [Environment Variables & Configuration](#environment-variables--configuration)
-11. [Local Quickstart & Setup](#local-quickstart--setup)
-12. [API Overview](#api-overview)
-13. [Verification & Testing](#verification--testing)
-14. [Deployment & Known Limitations](#deployment--known-limitations)
-15. [Demo Video & Walkthrough Script](#demo-video--walkthrough-script)
+1. [Release & Live Links](#release--live-links)
+2. [The Problem & ShopOps Agent Solution](#the-problem--shopops-agent-solution)
+3. [Core Features & Future Scope](#core-features--future-scope)
+4. [The Autonomous Agent Workflow (7 Stages)](#the-autonomous-agent-workflow-7-stages)
+5. [Deterministic Math + Gemini AI: Why the Hybrid Model Matters](#deterministic-math--gemini-ai-why-the-hybrid-model-matters)
+6. [Owner Approval & Execution Safety Guarantees](#owner-approval--execution-safety-guarantees)
+7. [System Architecture](#system-architecture)
+8. [Authentication & Security Architecture](#authentication--security-architecture)
+9. [Supabase Database Schema & Migration](#supabase-database-schema--migration)
+10. [Tech Stack](#tech-stack)
+11. [Environment Variables & Configuration](#environment-variables--configuration)
+12. [Local Quickstart & Setup](#local-quickstart--setup)
+13. [API Overview](#api-overview)
+14. [Verification & Testing](#verification--testing)
+15. [Deployment & Known Limitations](#deployment--known-limitations)
+16. [Demo Video & Walkthrough Script](#demo-video--walkthrough-script)
 
 ---
 
-## Release & Deployment URLs
+## Release & Live Links
 
 | Resource | Details |
 | :--- | :--- |
@@ -44,7 +45,7 @@
 
 ---
 
-## The Real Problem ShopOps Agent Solves
+## The Problem & ShopOps Agent Solution
 
 Small, independent retail businesses operate on razor-thin margins and face two opposing, costly operational traps every day:
 
@@ -68,6 +69,23 @@ ShopOps Agent is specifically designed for:
 - **Neighborhood Pharmacies & Hardware Stores:** Managing thousands of SKUs without an enterprise IT department.
 
 These business owners wear every hat: store manager, cashier, buyer, and bookkeeper. They need a trusted co-pilot that flags risks early, does the math accurately, and asks for approval before taking operational action.
+
+---
+
+## Core Features & Future Scope
+
+### Implemented Features
+- **Inventory Monitoring & Catalog CRUD:** Track SKUs, quantities, reorder points, unit costs in **INR (`₹`)**, categories, and suppliers with search, pagination, and low-stock filtering.
+- **Deterministic Stock Classification:** Rule-based Python engine classifies every SKU into `out_of_stock`, `low_stock`, `normal`, or `overstock`.
+- **Reorder Recommendations:** Computes exact replenishment targets and INR (`₹`) cost estimates without altering on-hand inventory.
+- **Gemini AI Insights & Grounded Q&A:** Synthesizes executive briefings and answers natural-language store questions grounded in deterministic catalog metrics, with automatic rule-based fallback (`allow_fallback=true`, `is_ai_generated: false`) if Gemini is unavailable or times out.
+- **Stop Generation & Stale-Response Protection:** Cancel in-flight AI queries immediately via `AbortController` and prevent delayed responses from overwriting newer questions.
+- **Human-in-the-Loop Owner Approvals:** Create approval requests from recommendations or manually, adjust proposed quantities, and explicitly `approve` or `reject` with audit notes.
+- **Internal Reorder Task Tracking:** Execute approved requests into traceable internal `ReorderTask` records (`created` status) with 1:1 approval linkage and idempotency protection.
+
+### Future Capabilities (Out of Scope for Current Release)
+- **External Supplier Dispatch & Payments:** Automated supplier email/API PO submission and payment processing.
+- **Receiving Workflow:** Physical delivery verification to increment on-hand inventory quantities.
 
 ---
 
@@ -144,24 +162,32 @@ ShopOps Agent enforces a **strict architectural separation of concerns**:
 ## System Architecture
 
 ```text
-React 18 / Vite Frontend (Vercel)
-          │
-          ├──► Supabase Auth (Store Owner Sign-In)
-          │         │
-          │    (Bearer JWT)
-          ▼         ▼
-  FastAPI Backend (Render)
-          │
-          ├──► OWNER_EMAIL Verification (Dependency Injection)
-          ├──► Deterministic Analysis Engine (Pure Python Math)
-          ├──► Google Gemini AI Engine (Insights & Grounded Q&A)
-          │
-          ▼ (Privileged service_role PostgREST)
-  Supabase PostgreSQL Database
-          ├── inventory_products (SKU uniqueness, stock levels)
-          ├── approval_requests  (HITL approval state machine)
-          └── reorder_tasks      (1:1 unique approval_id idempotency)
-          (Strict Fail-Closed RLS blocks all direct client queries)
+┌─────────────────────────────────────────────────────────────────────────┐
+│                    React 18 + Vite + TypeScript (Vercel)                │
+│  Overview │ Inventory │ Analysis │ AI Agent (Stop/Abort) │ Approvals │ Tasks │
+└───────────────────────────────┬───────────────────────┬─────────────────┘
+                                │ Sign-In / Refresh     │ Bearer JWT
+                                ▼                       ▼
+                     ┌──────────────────┐    ┌────────────────────────────┐
+                     │  Supabase Auth   │    │  FastAPI Backend (Render)  │
+                     │  (GoTrue JWT)    │    │  • OWNER_EMAIL Auth Guard  │
+                     └──────────────────┘    │  • Deterministic Math      │
+                                             │  • Gemini 3.8 Flash +      │
+                                             │    Rule-Based Fallback     │
+                                             │  • Execution Coordinator   │
+                                             └──────────────┬─────────────┘
+                                                            │ service_role
+                                                            │ (PostgREST)
+                                                            ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│             Supabase PostgreSQL (Strict Fail-Closed RLS)                │
+│  • inventory_products  (unique SKU, on-hand counts unchanged on exec)   │
+│  • approval_requests   (pending → approved/rejected → executed)         │
+│  • reorder_tasks       (UNIQUE approval_id — internal task log only)    │
+└─────────────────────────────────────────────────────────────────────────┘
+
+Safety Boundary: Execution creates an internal reorder task ONLY.
+No external supplier orders, no payments, and no on-hand stock modifications.
 ```
 
 ### Repository Layout
@@ -233,12 +259,12 @@ ShopOps_Agent/
 
 ## Authentication & Security Architecture
 
-1. **Frontend Authentication:** The React dashboard uses a zero-external-dependency Supabase Auth client ([frontend/src/services/supabaseAuth.ts](file:///c:/Users/gupta/Desktop/ShopOps_Agent/frontend/src/services/supabaseAuth.ts)) talking directly to the Supabase GoTrue Auth API.
+1. **Frontend Authentication:** The React dashboard uses a zero-external-dependency Supabase Auth client ([frontend/src/services/supabaseAuth.ts](frontend/src/services/supabaseAuth.ts)) talking directly to the Supabase GoTrue Auth API.
 2. **Token Management & Refresh:**
    - Tokens are persisted in `localStorage`.
    - **Proactive Refresh:** Before making protected API calls, if the token is within 60 seconds of expiry, it is silently renewed in the background.
    - **Reactive Retry:** If an endpoint returns HTTP 401, the API client automatically attempts token refresh and retries the request once before redirecting to sign-in.
-3. **Backend JWT Verification:** In [backend/app/core/supabase.py](file:///c:/Users/gupta/Desktop/ShopOps_Agent/backend/app/core/supabase.py), tokens are cryptographically verified using `SUPABASE_JWT_SECRET` (HS256) or verified via the Supabase Auth API endpoint `{SUPABASE_URL}/auth/v1/user`.
+3. **Backend JWT Verification:** In [backend/app/core/supabase.py](backend/app/core/supabase.py), tokens are cryptographically verified using `SUPABASE_JWT_SECRET` (HS256) or verified via the Supabase Auth API endpoint `{SUPABASE_URL}/auth/v1/user`.
 4. **Owner Authorization (`OWNER_EMAIL`):** The verified email claim is compared against `OWNER_EMAIL`. If a non-owner logs in, they are blocked with `HTTP 403 Forbidden`.
 5. **Secrets Hygiene:**
    - `SUPABASE_SERVICE_ROLE_KEY` and `SUPABASE_JWT_SECRET` are **never** bundled into the frontend or exposed in `VITE_` variables.
@@ -273,7 +299,7 @@ All three tables have Row Level Security enabled (`ALTER TABLE ... ENABLE ROW LE
 To apply the database schema to your Supabase project:
 1. Open the [Supabase Dashboard](https://supabase.com/dashboard) and select your project.
 2. Navigate to **SQL Editor** in the left sidebar and click **New query**.
-3. Copy the entire contents of [supabase/migrations/20261124000001_initial_shopops_schema.sql](file:///c:/Users/gupta/Desktop/ShopOps_Agent/supabase/migrations/20261124000001_initial_shopops_schema.sql).
+3. Copy the entire contents of [supabase/migrations/20261124000001_initial_shopops_schema.sql](supabase/migrations/20261124000001_initial_shopops_schema.sql).
 4. Click **Run** (`Ctrl+Enter`).
 5. Verify in **Table Editor** that `inventory_products`, `approval_requests`, and `reorder_tasks` appear.
 
@@ -447,12 +473,7 @@ npm test
 cd frontend
 npm run build
 ```
-```text
-> tsc -b && vite build
-✓ 62 modules transformed.
-dist/assets/index-PkxdVGGt.js   449.20 kB │ gzip: 119.00 kB
-✓ built in 1.08s
-```
+Runs `tsc -b && vite build` to verify TypeScript compilation and bundle the production assets.
 
 ---
 
@@ -475,7 +496,7 @@ dist/assets/index-PkxdVGGt.js   449.20 kB │ gzip: 119.00 kB
 
 ## Demo Video & Walkthrough Script
 
-A complete, timed 3–5 minute presentation script tailored for the Homingo Hack Days submission is available in [DEMO_SCRIPT.md](file:///c:/Users/gupta/Desktop/ShopOps_Agent/DEMO_SCRIPT.md).
+A complete, timed 3–5 minute presentation script tailored for the Homingo Hack Days submission is available in [DEMO_SCRIPT.md](DEMO_SCRIPT.md). *(Demo video recording pending.)*
 
 It guides judges through:
 1. **The Small Retail Dilemma** (0:00–0:45)
